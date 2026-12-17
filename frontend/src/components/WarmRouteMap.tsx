@@ -33,30 +33,7 @@ interface WarmRouteMapProps {
   onSelectProfile: (profile: RouteProfileKey) => void;
 }
 
-const CARTO_RASTER_STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    "carto-voyager": {
-      type: "raster",
-      tiles: [
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-      ],
-      tileSize: 256,
-      attribution: "© OpenStreetMap contributors © CARTO",
-    },
-  },
-  layers: [
-    {
-      id: "carto-voyager-tiles",
-      type: "raster",
-      source: "carto-voyager",
-      minzoom: 0,
-      maxzoom: 20,
-    },
-  ],
-};
+const OPENFREEMAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 
 function emptyFeatureCollection(): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features: [] };
@@ -145,7 +122,7 @@ export function WarmRouteMap({
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: CARTO_RASTER_STYLE,
+      style: OPENFREEMAP_STYLE_URL,
       center: [MADHAPUR_CENTER.lng, MADHAPUR_CENTER.lat],
       zoom: 14.5,
       minZoom: 12,
