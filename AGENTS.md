@@ -25,3 +25,12 @@
 
 - Write `pytest` tests for core routing logic (`backend/app/core/`) and FastAPI endpoints (`TestClient`).
 - Do not modify files outside the scope of the current phase prompt.
+
+## 5. Environment Bootstrap (Auto-Check Before Running Code)
+
+- On any fresh clone or new machine, before running backend code, data scripts, frontend builds, or `pytest`, automatically check whether `.venv/`, `frontend/node_modules/`, and `data/` (`nodes.json`, `edges.json`, `facilities.json`) exist.
+- If `.venv/` or `frontend/node_modules/` is missing, automatically run the project setup script before proceeding:
+  - Windows (PowerShell): `powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1`
+  - macOS / Linux / Git Bash: `bash scripts/setup.sh`
+- See [SETUP.md](SETUP.md) for manual commands. Never run global `pip install`; always install and run Python tools via `.venv/`.
+
