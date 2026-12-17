@@ -18,3 +18,14 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Local backend configuration and community report databases
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*

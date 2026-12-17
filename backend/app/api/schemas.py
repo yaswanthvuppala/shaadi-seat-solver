@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
+from backend.app.core.dynamic import HazardCategory
+from backend.app.reports import MAX_DESCRIPTION_LENGTH
 from backend.app.routing import DEFAULT_WALKING_SPEED_MPS
+from backend.app.weather import ExposureLevel, WeatherResult, WeatherStatus
 
 
 def _ensure_finite(value: float) -> float:
@@ -63,8 +68,11 @@ class RoutePreferencesInput(BaseModel):
     w_p: float | None = Field(default=None, ge=0.0, le=100.0)
     w_w: float | None = Field(default=None, ge=0.0, le=100.0)
     w_r: float | None = Field(default=None, ge=0.0, le=100.0)
+    weather_aware: bool = Field(default=True, description="Include area weather in safety-aware costs.")
+    w_weather: float | None = Field(default=None, ge=0.0, le=100.0)
+    w_reports: float | None = Field(default=None, ge=0.0, le=100.0)
 
-    @field_validator("walking_speed_mps", "w_d", "w_l", "w_p", "w_w", "w_r")
+    @field_validator("walking_speed_mps", "w_d", "w_l", "w_p", "w_w", "w_r", "w_weather", "w_reports")
     @classmethod
     def check_optional_finite(cls, value: float | None) -> float | None:
         if value is not None:
@@ -96,6 +104,101 @@ class WeightsOutput(BaseModel):
     w_p: float
     w_w: float
     w_r: float
+    w_weather: float
+    w_reports: float
+
+
+class CostBreakdownOutput(BaseModel):
+    """Weighted factor contributions, in the same units as route_cost."""
+
+    distance: float
+    lighting: float
+    support_facilities: float
+    sidewalk: float
+    road_type: float
+    weather: float
+    reports: float
+
+
+class ReportInput(BaseModel):
+    """An unverified community observation contributed for the pilot area."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    category: HazardCategory
+    severity: int = Field(strict=True, ge=1, le=5)
+    lat: float = Field(strict=True, ge=-90, le=90, allow_inf_nan=False)
+    lng: float = Field(strict=True, ge=-180, le=180, allow_inf_nan=False)
+    description: str = Field(min_length=1, max_length=MAX_DESCRIPTION_LENGTH)
+
+
+class ReportOutput(BaseModel):
+    """A report with its server-issued identity and UTC lifetime."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    report_id: UUID
+    category: HazardCategory
+    severity: int
+    lat: float
+    lng: float
+    description: str
+    reported_at: datetime
+    expires_at: datetime
+    verified: Literal[False] = False
+
+
+class NearbyReportOutput(ReportOutput):
+    distance_m: float
+
+
+class NearbyReportsResponse(BaseModel):
+    center: CoordinateOutput
+    radius_m: float
+    count: int
+    reports: list[NearbyReportOutput]
+
+
+class WeatherResponse(CoordinateOutput):
+    """Open-Meteo area conditions and the MVP exposure heuristic."""
+
+    status: WeatherStatus
+    available: bool
+    exposure_score: float = Field(ge=0, le=1)
+    exposure_level: ExposureLevel
+    description: str
+    observed_at: datetime | None = None
+    temperature_c: float | None = None
+    apparent_temperature_c: float | None = None
+    relative_humidity_pct: float | None = None
+    precipitation_mm: float | None = None
+    precipitation_interval_seconds: int | None = None
+    wind_speed_kmh: float | None = None
+    wind_gusts_kmh: float | None = None
+    weather_code: int | None = None
+
+    @classmethod
+    def from_result(cls, result: WeatherResult) -> WeatherResponse:
+        values = result.observation.model_dump() if result.observation is not None else {}
+        return cls(
+            lat=result.lat,
+            lng=result.lng,
+            status=result.status,
+            available=result.available,
+            exposure_score=result.exposure_score,
+            exposure_level=result.exposure_level,
+            description=result.description,
+            **values,
+        )
+
+
+class RouteWeatherOutput(BaseModel):
+    """Weather shared by the three route profiles in one request."""
+
+    status: WeatherStatus | Literal["disabled"]
+    available: bool
+    exposure_score: float | None = Field(ge=0, le=1)
+    observed_at: datetime | None
 
 
 class RouteSummaryOutput(BaseModel):
@@ -122,10 +225,14 @@ class RouteOptionOutput(BaseModel):
     distance_m: float
     estimated_time_min: float
     route_cost: float
-    data_confidence: float
+    data_confidence: float = Field(description="Coverage of mapped OSM tags along the route.")
     weights: WeightsOutput
     summary: RouteSummaryOutput
     reasons: list[str]
+    active_reports: list[ReportOutput]
+    community_report_penalty: float
+    weather_penalty: float
+    cost_breakdown: CostBreakdownOutput
 
 
 class RouteProfilesOutput(BaseModel):
@@ -145,6 +252,8 @@ class RouteResponse(BaseModel):
     snapped_destination: SnappedNodeOutput
     routes: RouteProfilesOutput
     disclaimer: str
+    weather: RouteWeatherOutput
+    reports_available: bool
 
 
 class NearbyFacilityOutput(BaseModel):

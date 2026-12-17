@@ -8,6 +8,7 @@ import sys
 import types
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,7 +20,8 @@ from backend.app.graph import (
     haversine_m,
     load_graph,
 )
-from backend.app.main import app
+from backend.app.main import create_app
+from backend.app.reports import InMemoryReportsRepository, ReportsService
 from backend.app.routing import (
     DEFAULT_PROFILE_WEIGHTS,
     RoutingWeights,
@@ -29,6 +31,7 @@ from backend.app.routing import (
     route_single_profile,
     sidewalk_penalty_factor,
 )
+from backend.app.weather import InMemoryWeatherCache, WeatherService
 
 # Real coordinates inside Madhapur, Hyderabad dataset bounds
 MADHAPUR_ORIGIN = {"lat": 17.4408895, "lng": 78.3922742}
@@ -43,9 +46,17 @@ def madhapur_graph() -> PedestrianGraph:
 
 
 @pytest.fixture(scope="module")
-def client() -> TestClient:
-    with TestClient(app) as test_client:
-        yield test_client
+def client(madhapur_graph: PedestrianGraph) -> TestClient:
+    # Preserve the Phase 2 static route assertions with an isolated Phase 3 data layer.
+    transport = httpx.MockTransport(lambda _: httpx.Response(503))
+    with httpx.Client(transport=transport) as upstream:
+        app = create_app(
+            graph=madhapur_graph,
+            weather_service=WeatherService(upstream, InMemoryWeatherCache()),
+            reports_service=ReportsService(madhapur_graph, InMemoryReportsRepository()),
+        )
+        with TestClient(app) as test_client:
+            yield test_client
 
 
 def test_core_modules_have_no_fastapi_imports() -> None:

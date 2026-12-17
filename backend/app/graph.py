@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 from urllib.parse import unquote, urlparse
 
-EARTH_RADIUS_M = 6_371_000.0
+from backend.app.core.geo import EARTH_RADIUS_M as EARTH_RADIUS_M
+from backend.app.core.geo import haversine_m as haversine_m
+from backend.app.core.geo import nearest_node
+
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 DEFAULT_MAX_SNAP_DISTANCE_M = 1_000.0
 STREET_LAMP_PROXIMITY_M = 35.0
@@ -25,20 +28,6 @@ TagStatus = bool | Literal["unknown"]
 
 class OutOfBoundsError(ValueError):
     """Raised when coordinates fall outside the supported network coverage area."""
-
-
-def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
-    """Compute great-circle distance between two WGS84 coordinates in meters."""
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lng2 - lng1)
-    a = (
-        math.sin(d_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-    )
-    a = min(1.0, max(0.0, a))
-    return 2.0 * EARTH_RADIUS_M * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,11 +206,15 @@ class PedestrianGraph:
                 target_node.lng,
             )
 
+            distance_m = float(item["distance_m"])
+            if not math.isfinite(distance_m) or distance_m < 0:
+                raise ValueError(f"Invalid length for edge {item['edge_id']!r}.")
+
             edge = Edge(
                 edge_id=str(item["edge_id"]),
                 source=source_id,
                 target=target_id,
-                distance_m=float(item["distance_m"]),
+                distance_m=distance_m,
                 road_type=str(item.get("road_type") or "unknown").strip().lower(),
                 lit=_parse_tag_status(item.get("lit")),
                 sidewalk=_parse_tag_status(item.get("sidewalk")),
@@ -241,17 +234,7 @@ class PedestrianGraph:
         max_distance_m: float | None = DEFAULT_MAX_SNAP_DISTANCE_M,
     ) -> SnapResult:
         """Snap (lat, lng) to the closest graph node using Haversine distance."""
-        best_node: Node | None = None
-        best_distance = math.inf
-
-        for node in self.nodes.values():
-            dist = haversine_m(lat, lng, node.lat, node.lng)
-            if dist < best_distance:
-                best_distance = dist
-                best_node = node
-
-        if best_node is None:
-            raise ValueError("Graph contains no nodes for snapping.")
+        best_node, best_distance = nearest_node(lat, lng, self.nodes.values())
 
         if max_distance_m is not None and best_distance > max_distance_m:
             raise OutOfBoundsError(

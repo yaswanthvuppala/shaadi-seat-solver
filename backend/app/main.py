@@ -2,16 +2,39 @@
 
 from __future__ import annotations
 
+import math
 import os
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
+from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+import boto3
+import httpx
+from botocore.config import Config
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from backend.app.api.routes import router as v1_router
-from backend.app.graph import load_graph
+from backend.app.graph import DEFAULT_DATA_DIR, PedestrianGraph, load_graph
+from backend.app.reports import (
+    DEFAULT_REPORT_INFLUENCE_RADIUS_M,
+    MAX_SEARCH_RADIUS_M,
+    DynamoDBReportsRepository,
+    ReportsService,
+    SQLiteReportsRepository,
+)
+from backend.app.services import RoutingEnvironment
+from backend.app.weather import (
+    DEFAULT_CACHE_TTL_SECONDS,
+    DEFAULT_GRID_SIZE,
+    DynamoDBWeatherCache,
+    InMemoryWeatherCache,
+    WeatherService,
+)
 
 
 class HealthResponse(BaseModel):
@@ -21,14 +44,6 @@ class HealthResponse(BaseModel):
     service: str
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Load the pedestrian graph into app.state once at startup."""
-    if getattr(app.state, "graph", None) is None:
-        app.state.graph = load_graph()
-    yield
-
-
 def _parse_cors_origins() -> list[str]:
     raw = os.getenv("CORS_ORIGINS", "*").strip()
     if not raw or raw == "*":
@@ -36,25 +51,97 @@ def _parse_cors_origins() -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
-app = FastAPI(
-    title="WarmRoute API",
-    description="Multi-factor, safety-aware pedestrian navigation recommendations for Madhapur, Hyderabad.",
-    version="0.2.0",
-    lifespan=lifespan,
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_parse_cors_origins(),
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-app.include_router(v1_router)
-
-
-@app.get("/health", response_model=HealthResponse, tags=["system"])
 def health_check() -> HealthResponse:
     """Return service liveness status."""
     return HealthResponse(status="ok", service="warmroute-backend")
+
+
+async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Keep the normal 422 shape when invalid input contains a non-JSON number."""
+    errors = jsonable_encoder(exc.errors(), custom_encoder={
+        float: lambda value: value if math.isfinite(value) else None,
+    })
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+def create_app(
+    *,
+    graph: PedestrianGraph | None = None,
+    weather_service: WeatherService | None = None,
+    reports_service: ReportsService | None = None,
+) -> FastAPI:
+    """Create an app with injectable services for offline and isolated runs."""
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        active_graph = getattr(application.state, "graph", None)
+        if active_graph is None:
+            active_graph = application.state.graph = load_graph()
+
+        radius = float(os.getenv("REPORT_INFLUENCE_RADIUS_M", DEFAULT_REPORT_INFLUENCE_RADIUS_M))
+        if not 0 < radius <= MAX_SEARCH_RADIUS_M:
+            raise ValueError(f"REPORT_INFLUENCE_RADIUS_M must be within (0, {MAX_SEARCH_RADIUS_M}].")
+        reports_table = os.getenv("REPORTS_TABLE_NAME", "").strip()
+        weather_table = os.getenv("WEATHER_CACHE_TABLE_NAME", "").strip()
+        aws_weather = os.getenv("AWS_ENV", "").strip().lower() == "true" and bool(weather_table)
+
+        with ExitStack() as resources:
+            dynamodb = None
+            if (reports_service is None and reports_table) or (weather_service is None and aws_weather):
+                dynamodb = boto3.client(
+                    "dynamodb",
+                    region_name=os.getenv("AWS_REGION", "").strip() or None,
+                    config=Config(
+                        connect_timeout=2, read_timeout=3,
+                        retries={"mode": "standard", "total_max_attempts": 2},
+                    ),
+                )
+                resources.callback(dynamodb.close)
+
+            weather = weather_service
+            if weather is None:
+                cache = (
+                    DynamoDBWeatherCache(dynamodb, weather_table)
+                    if aws_weather
+                    else InMemoryWeatherCache()
+                )
+                weather = WeatherService(
+                    resources.enter_context(httpx.Client()),
+                    cache,
+                    ttl_seconds=int(os.getenv("WEATHER_CACHE_TTL_SECONDS", DEFAULT_CACHE_TTL_SECONDS)),
+                    grid_size=float(os.getenv("WEATHER_GRID_SIZE", DEFAULT_GRID_SIZE)),
+                )
+
+            reports = reports_service
+            if reports is None:
+                db_path = os.getenv("REPORTS_DB_PATH", "").strip()
+                repository = (
+                    DynamoDBReportsRepository(dynamodb, reports_table)
+                    if reports_table
+                    else SQLiteReportsRepository(Path(db_path) if db_path else DEFAULT_DATA_DIR / "reports.sqlite3")
+                )
+                reports = ReportsService(active_graph, repository)
+
+            application.state.routing_environment = RoutingEnvironment(active_graph, weather, reports, radius)
+            yield
+
+    application = FastAPI(
+        title="WarmRoute API",
+        description="Multi-factor, safety-aware pedestrian navigation recommendations for Madhapur, Hyderabad.",
+        version="0.3.0",
+        lifespan=lifespan,
+    )
+    application.state.graph = graph
+    application.add_exception_handler(RequestValidationError, validation_error)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=_parse_cors_origins(),
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    application.add_api_route("/health", health_check, response_model=HealthResponse, tags=["system"])
+    application.include_router(v1_router)
+    return application
+
+
+app = create_app()
