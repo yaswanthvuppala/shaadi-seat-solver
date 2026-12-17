@@ -46,7 +46,10 @@ bash scripts/setup.sh
   - Windows: `.\.venv\Scripts\uvicorn.exe backend.app.main:app --reload`
   - macOS/Linux: `./.venv/bin/uvicorn backend.app.main:app --reload`
 - **Start Next.js frontend (dev):**
+  - Copy `frontend/.env.example` to `frontend/.env.local` (defaults `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`)
   - `cd frontend && npm run dev`
+- **Verify frontend tests, types, lint, and build:**
+  - `cd frontend && npm test && npm run typecheck && npm run lint && npm run build`
 - **Rebuild OSM data (optional):**
   - Windows: `.\.venv\Scripts\python.exe -m data_pipeline.build_graph`
   - macOS/Linux: `./.venv/bin/python -m data_pipeline.build_graph`
