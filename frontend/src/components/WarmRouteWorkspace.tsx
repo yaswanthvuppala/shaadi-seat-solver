@@ -11,32 +11,46 @@ import { WeatherWidget } from "@/components/WeatherWidget";
 import {
   ApiError,
   createReport,
+  fetchCoverage,
   fetchNearbyPlaces,
   fetchNearbyReports,
   fetchRoutes,
   fetchWeather,
 } from "@/lib/api";
 import {
-  MADHAPUR_CENTER,
+  MADHAPUR_AREA,
   PLACES_NEARBY_RADIUS_M,
   REPORTS_NEARBY_RADIUS_M,
 } from "@/lib/constants";
 import type {
   Coordinate,
+  CoverageResponse,
   NearbyFacility,
   NearbyReport,
+  PlaceMatch,
   ReportInput,
-  RouteProfileKey,
+  RouteDisplayKey,
   RouteResponse,
   WeatherResponse,
 } from "@/types/api";
 
+function isNightInIndia(): boolean {
+  const indiaHour = new Date(Date.now() + 330 * 60_000).getUTCHours();
+  return indiaHour >= 20 || indiaHour < 6;
+}
+
 export function WarmRouteWorkspace() {
+  const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
+  const [cityId, setCityId] = useState(MADHAPUR_AREA.id);
+  const city = coverage?.cities.find((area) => area.id === cityId) ?? MADHAPUR_AREA;
+  const [originLabel, setOriginLabel] = useState<string | null>(null);
+  const [destinationLabel, setDestinationLabel] = useState<string | null>(null);
+  const [nightWalk, setNightWalk] = useState(isNightInIndia);
   const [origin, setOrigin] = useState<Coordinate | null>(null);
   const [destination, setDestination] = useState<Coordinate | null>(null);
   const [interactionMode, setInteractionMode] = useState<MapInteractionMode>("origin");
 
-  const [activeProfile, setActiveProfile] = useState<RouteProfileKey>("balanced");
+  const [activeProfile, setActiveProfile] = useState<RouteDisplayKey>("balanced");
   const [avoidPoorLighting, setAvoidPoorLighting] = useState<boolean>(false);
   const [weatherAware, setWeatherAware] = useState<boolean>(true);
 
@@ -61,12 +75,31 @@ export function WarmRouteWorkspace() {
 
   const [routeRevision, setRouteRevision] = useState<number>(0);
 
-  // Load current Madhapur weather on mount
+  const center = origin && destination
+    ? { lat: (origin.lat + destination.lat) / 2, lng: (origin.lng + destination.lng) / 2 }
+    : origin ?? destination ?? city.center;
+  const { lat: centerLat, lng: centerLng } = center;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchCoverage(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setCoverage(data);
+      })
+      .catch(() => {
+        // The bundled demo remains usable if coverage lookup is unavailable.
+      });
+    return () => controller.abort();
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     setWeatherLoading(true);
-    fetchWeather(MADHAPUR_CENTER.lat, MADHAPUR_CENTER.lng, controller.signal)
+    setWeather(null);
+    setWeatherError(null);
+    fetchWeather(centerLat, centerLng, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setWeather(res);
         setWeatherError(null);
       })
@@ -81,57 +114,49 @@ export function WarmRouteWorkspace() {
       });
 
     return () => controller.abort();
-  }, []);
+  }, [centerLat, centerLng]);
 
   // Load nearby support facilities when enabled
   useEffect(() => {
+    setFacilities([]);
     if (!showFacilities) return;
     const controller = new AbortController();
-    fetchNearbyPlaces(
-      MADHAPUR_CENTER.lat,
-      MADHAPUR_CENTER.lng,
-      PLACES_NEARBY_RADIUS_M,
-      controller.signal
-    )
-      .then((res) => setFacilities(res.facilities))
+    fetchNearbyPlaces(centerLat, centerLng, PLACES_NEARBY_RADIUS_M, controller.signal, city.id)
+      .then((res) => {
+        if (!controller.signal.aborted) setFacilities(res.facilities);
+      })
       .catch(() => {
         // Non-blocking overlay error
       });
     return () => controller.abort();
-  }, [showFacilities]);
+  }, [centerLat, centerLng, city.id, showFacilities]);
 
-  const loadReports = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const res = await fetchNearbyReports(
-        MADHAPUR_CENTER.lat,
-        MADHAPUR_CENTER.lng,
-        REPORTS_NEARBY_RADIUS_M,
-        signal
-      );
-      setReports(res.reports);
-    } catch {
-      // Non-blocking overlay error
-    }
-  }, []);
-
-  // Load nearby active community reports when enabled
   useEffect(() => {
+    setReports([]);
     if (!showReports) return;
     const controller = new AbortController();
-    loadReports(controller.signal);
+    fetchNearbyReports(centerLat, centerLng, REPORTS_NEARBY_RADIUS_M, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setReports(res.reports);
+      })
+      .catch(() => {
+        // Reports are an optional map overlay.
+      });
     return () => controller.abort();
-  }, [showReports, loadReports]);
+  }, [centerLat, centerLng, showReports, routeRevision]);
 
   // Compute routes whenever endpoints or preferences change
   useEffect(() => {
     if (!origin || !destination) {
       setRouteResponse(null);
       setRoutesError(null);
+      setRoutesLoading(false);
       return;
     }
 
     const controller = new AbortController();
     setRoutesLoading(true);
+    setRouteResponse(null);
     setRoutesError(null);
 
     fetchRoutes(
@@ -143,11 +168,15 @@ export function WarmRouteWorkspace() {
           weather_aware: weatherAware,
         },
         algorithm: "astar",
+        city_id: city.id,
+        night_walk: nightWalk,
       },
       controller.signal
     )
       .then((res) => {
+        if (controller.signal.aborted) return;
         setRouteResponse(res);
+        if (res.ranked_routes?.length) setActiveProfile(res.ranked_routes[0].route_id);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -164,7 +193,22 @@ export function WarmRouteWorkspace() {
       });
 
     return () => controller.abort();
-  }, [origin, destination, avoidPoorLighting, weatherAware, routeRevision]);
+  }, [origin, destination, avoidPoorLighting, weatherAware, city.id, nightWalk, routeRevision]);
+
+  const selectEndpoint = useCallback((point: "origin" | "destination", coord: Coordinate, label: string | null = null) => {
+    if (point === "origin") {
+      setOrigin(coord);
+      setOriginLabel(label);
+      if (!destination) setInteractionMode("destination");
+    } else {
+      setDestination(coord);
+      setDestinationLabel(label);
+    }
+  }, [destination]);
+
+  const handleSelectPlace = useCallback((point: "origin" | "destination", place: PlaceMatch) => {
+    selectEndpoint(point, { lat: place.lat, lng: place.lng }, place.name);
+  }, [selectEndpoint]);
 
   const handleMapClick = useCallback(
     (coord: Coordinate) => {
@@ -175,63 +219,63 @@ export function WarmRouteWorkspace() {
         return;
       }
 
-      if (interactionMode === "origin") {
-        setOrigin(coord);
-        if (!destination) {
-          setInteractionMode("destination");
-        }
-        return;
-      }
-
-      setDestination(coord);
+      selectEndpoint(interactionMode, coord);
     },
-    [interactionMode, destination]
+    [interactionMode, selectEndpoint]
   );
 
   const handleSelectPresetPair = useCallback((orig: Coordinate, dest: Coordinate) => {
     setOrigin(orig);
     setDestination(dest);
+    setOriginLabel(null);
+    setDestinationLabel(null);
   }, []);
 
   const handleSwapEndpoints = useCallback(() => {
     if (!origin || !destination) return;
     setOrigin(destination);
     setDestination(origin);
-  }, [origin, destination]);
+    setOriginLabel(destinationLabel);
+    setDestinationLabel(originLabel);
+  }, [origin, destination, originLabel, destinationLabel]);
 
   const handleClearEndpoints = useCallback(() => {
     setOrigin(null);
     setDestination(null);
+    setOriginLabel(null);
+    setDestinationLabel(null);
     setRouteResponse(null);
     setRoutesError(null);
     setInteractionMode("origin");
   }, []);
+
+  function handleCityChange(nextCityId: string) {
+    setCityId(nextCityId);
+    handleClearEndpoints();
+    setReportModalOpen(false);
+    setReportCoord(null);
+  }
 
   const handleOpenReportFlow = useCallback(() => {
     if (interactionMode !== "report") {
       setInteractionMode("report");
     }
     if (!reportCoord) {
-      setReportCoord(origin ?? MADHAPUR_CENTER);
+      setReportCoord(origin ?? city.center);
     }
     setReportError(null);
     setReportModalOpen(true);
-  }, [interactionMode, origin, reportCoord]);
+  }, [city.center, interactionMode, origin, reportCoord]);
 
   const handleReportSubmit = useCallback(
     async (payload: ReportInput) => {
       setReportSubmitting(true);
       setReportError(null);
       try {
-        await createReport(payload);
+        await createReport({ ...payload, city_id: city.id });
         setReportModalOpen(false);
         setInteractionMode("origin");
-        if (showReports) {
-          await loadReports();
-        }
-        if (origin && destination) {
-          setRouteRevision((prev) => prev + 1);
-        }
+        setRouteRevision((previous) => previous + 1);
       } catch (err: unknown) {
         const msg =
           err instanceof ApiError
@@ -244,7 +288,7 @@ export function WarmRouteWorkspace() {
         setReportSubmitting(false);
       }
     },
-    [loadReports, origin, destination, showReports]
+    [city.id]
   );
 
   return (
@@ -261,7 +305,7 @@ export function WarmRouteWorkspace() {
                 WarmRoute
               </h1>
               <p className="text-[11px] text-slate-400">
-                Madhapur, Hyderabad · Safety-Aware Navigation
+                {city.name} · Safety-aware walking
               </p>
             </div>
           </div>
@@ -283,6 +327,19 @@ export function WarmRouteWorkspace() {
             weatherStatus={weather?.status}
           />
 
+          <label className="block space-y-1 text-xs text-slate-300">
+            <span>Walking area</span>
+            <select
+              value={city.id}
+              onChange={(event) => handleCityChange(event.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-slate-100"
+            >
+              {(coverage?.cities ?? [MADHAPUR_AREA]).map((area) => (
+                <option key={area.id} value={area.id}>{area.name}</option>
+              ))}
+            </select>
+          </label>
+
           <WeatherWidget
             weather={weather}
             loading={weatherLoading}
@@ -294,6 +351,12 @@ export function WarmRouteWorkspace() {
             destination={destination}
             interactionMode={interactionMode}
             activeProfile={activeProfile}
+            cityId={city.id}
+            searchAvailable={coverage?.search_available ?? false}
+            originLabel={originLabel}
+            destinationLabel={destinationLabel}
+            nightWalk={nightWalk}
+            showProfiles={!routeResponse?.ranked_routes}
             avoidPoorLighting={avoidPoorLighting}
             weatherAware={weatherAware}
             showFacilities={showFacilities}
@@ -301,9 +364,11 @@ export function WarmRouteWorkspace() {
             facilitiesCount={facilities.length}
             reportsCount={reports.length}
             onChangeMode={setInteractionMode}
+            onSelectPlace={handleSelectPlace}
+            onToggleNightWalk={setNightWalk}
             onSelectPresetPair={handleSelectPresetPair}
-            onSelectOriginLandmark={setOrigin}
-            onSelectDestinationLandmark={setDestination}
+            onSelectOriginLandmark={(coord) => selectEndpoint("origin", coord)}
+            onSelectDestinationLandmark={(coord) => selectEndpoint("destination", coord)}
             onSwapEndpoints={handleSwapEndpoints}
             onClearEndpoints={handleClearEndpoints}
             onSelectProfile={setActiveProfile}
@@ -315,6 +380,10 @@ export function WarmRouteWorkspace() {
 
           <RouteComparisonCards
             routes={routeResponse?.routes ?? null}
+            ranked={routeResponse?.ranked_routes}
+            crimeStatus={routeResponse?.crime_status}
+            crimeSource={routeResponse?.crime_source}
+            crimeAsOf={routeResponse?.crime_as_of}
             activeProfile={activeProfile}
             loading={routesLoading}
             error={routesError}
@@ -326,6 +395,7 @@ export function WarmRouteWorkspace() {
       {/* Interactive Full-Screen Map Canvas */}
       <main className="relative flex-1">
         <WarmRouteMap
+          city={city}
           origin={origin}
           destination={destination}
           interactionMode={interactionMode}

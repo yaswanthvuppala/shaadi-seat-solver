@@ -3,13 +3,60 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from backend.app.graph import Node
 
 EARTH_RADIUS_M = 6_371_000.0
+
+
+class Located(Protocol):
+    @property
+    def lat(self) -> float: ...
+
+    @property
+    def lng(self) -> float: ...
+
+
+class PointIndex[T: Located]:
+    """Narrow geographic radius queries before exact Haversine distance checks."""
+
+    cell_size = 0.005
+
+    def __init__(self, points: Iterable[T]) -> None:
+        self.points = tuple(points)
+        self.cells: dict[tuple[int, int], list[T]] = defaultdict(list)
+        for point in self.points:
+            self.cells[self.cell(point.lat), self.cell(point.lng)].append(point)
+
+    def cell(self, value: float) -> int:
+        return math.floor(value / self.cell_size)
+
+    def within(self, lat: float, lng: float, radius_m: float) -> Iterator[tuple[T, float]]:
+        angular = radius_m / EARTH_RADIUS_M
+        lat_delta = math.degrees(angular)
+        lng_delta = 180.0
+        if abs(lat) + lat_delta < 90:
+            lng_delta = math.degrees(math.asin(min(1.0, math.sin(angular) / math.cos(math.radians(lat)))))
+        south, north = self.cell(lat - lat_delta), self.cell(lat + lat_delta)
+        west, east = self.cell(lng - lng_delta), self.cell(lng + lng_delta)
+        cells_to_check = (north - south + 1) * (east - west + 1)
+        if abs(lng) + lng_delta >= 180 or cells_to_check > len(self.points):
+            points = iter(self.points)
+        else:
+            points = (
+                point
+                for row in range(south, north + 1)
+                for column in range(west, east + 1)
+                for point in self.cells.get((row, column), ())
+            )
+        for point in points:
+            distance = haversine_m(lat, lng, point.lat, point.lng)
+            if distance <= radius_m:
+                yield point, distance
 
 
 def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:

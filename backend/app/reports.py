@@ -18,7 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from backend.app.core.dynamic import CommunityReport, HazardCategory
 from backend.app.core.geo import haversine_m
-from backend.app.graph import OutOfBoundsError, PedestrianGraph
+from backend.app.graph import DEFAULT_MAX_SNAP_DISTANCE_M, OutOfBoundsError, PedestrianGraph
 
 REPORT_LIFETIME = timedelta(days=7)
 MAX_DESCRIPTION_LENGTH = 500
@@ -202,12 +202,14 @@ class ReportsService:
         self.clock = clock
 
     def create(
-        self, category: HazardCategory, severity: int, lat: float, lng: float, description: str
+        self, category: HazardCategory, severity: int, lat: float, lng: float, description: str,
+        *, graph: PedestrianGraph | None = None, max_distance_m: float = DEFAULT_MAX_SNAP_DISTANCE_M,
     ) -> CommunityReport:
-        south, west, north, east = self._graph.bounds
+        active_graph = graph or self._graph
+        south, west, north, east = active_graph.bounds
         if not (south <= lat <= north and west <= lng <= east):
-            raise OutOfBoundsError("Report coordinates are outside the pilot coverage area.")
-        self._graph.nearest_node(lat, lng)
+            raise OutOfBoundsError("Report coordinates are outside the walking coverage area.")
+        active_graph.nearest_node(lat, lng, max_distance_m=max_distance_m)
         now = self.clock().astimezone(UTC).replace(microsecond=0)
         report = CommunityReport(
             uuid4(), category, severity, lat, lng, description, now, now + REPORT_LIFETIME

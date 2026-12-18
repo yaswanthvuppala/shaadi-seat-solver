@@ -1,31 +1,40 @@
 import { AlertCircle, CheckCircle2, Info } from "lucide-react";
-import { ROUTE_PROFILE_META, ROUTE_PROFILE_ORDER } from "@/lib/constants";
+import { MAP_ROUTE_META, ROUTE_PROFILE_ORDER } from "@/lib/constants";
 import { confidenceBadgeMeta, formatDistance, formatEta } from "@/lib/format";
-import type { RouteOption, RouteProfileKey, RouteProfiles } from "@/types/api";
+import type { CrimeStatus, RankedRoute, RouteDisplayKey, RouteOption, RouteProfiles } from "@/types/api";
 
 interface RouteComparisonCardsProps {
   routes: RouteProfiles | null;
-  activeProfile: RouteProfileKey;
+  activeProfile: RouteDisplayKey;
+  ranked?: RankedRoute[];
+  crimeStatus?: CrimeStatus;
+  crimeSource?: string | null;
+  crimeAsOf?: string | null;
   loading: boolean;
   error: string | null;
-  onSelectProfile: (profile: RouteProfileKey) => void;
+  onSelectProfile: (profile: RouteDisplayKey) => void;
 }
 
 function SingleRouteCard({
   route,
+  ranked,
+  rank,
   isActive,
   onSelect,
 }: {
   route: RouteOption;
+  ranked?: RankedRoute;
+  rank?: number;
   isActive: boolean;
   onSelect: () => void;
 }) {
-  const meta = ROUTE_PROFILE_META[route.profile];
+  const routeId = ranked?.route_id ?? route.profile;
+  const meta = MAP_ROUTE_META[routeId];
   const confidence = confidenceBadgeMeta(route.data_confidence);
 
   return (
     <article
-      data-testid={`route-card-${route.profile}`}
+      data-testid={`route-card-${routeId}`}
       className={`rounded-xl border transition ${
         isActive
           ? `${meta.ringClass} bg-slate-900`
@@ -46,8 +55,12 @@ function SingleRouteCard({
               aria-hidden="true"
             />
             <div>
-              <h3 className="text-sm font-semibold text-white">{meta.label}</h3>
-              <p className="text-[11px] text-slate-400">{meta.shortDesc}</p>
+              <h3 className="text-sm font-semibold text-white">{rank ? `${rank}. ` : ""}{ranked && routeId === "fastest" ? "Shortest" : meta.label}</h3>
+              <p className="text-[11px] text-slate-400">
+                {ranked && ranked.extra_distance_m > 0
+                  ? `+${formatDistance(ranked.extra_distance_m)} · +${formatEta(ranked.extra_time_min)} · ${ranked.detour_pct}% longer`
+                  : meta.shortDesc}
+              </p>
             </div>
           </div>
           {isActive && (
@@ -79,22 +92,26 @@ function SingleRouteCard({
           </div>
           <div>
             <span className="block text-[10px] uppercase tracking-wide text-slate-400">
-              Cost Score
+              {ranked ? "Safety Index" : "Cost Score"}
             </span>
             <span className="font-semibold text-white">
-              {route.route_cost.toFixed(1)}
+              {ranked ? (ranked.safety_index === null ? "Limited data" : `${ranked.safety_index}/100`) : route.route_cost.toFixed(1)}
             </span>
           </div>
         </div>
+
+        {ranked?.detour_reason && (
+          <p className="mt-2 text-xs text-amber-200">Nighttime detour · {ranked.detour_reason}</p>
+        )}
 
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <span
             className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${confidence.className}`}
           >
-            {confidence.label}
+            {ranked ? `Lighting and sidewalk evidence ${Math.round(ranked.evidence_coverage * 100)}%` : confidence.label}
           </span>
           <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300">
-            Lit {Math.round(route.summary.lit_true_pct)}%
+            Lit {Math.round(route.summary.lit_true_pct)}%{ranked ? ` · Unknown ${Math.round(route.summary.lit_unknown_pct)}%` : ""}
           </span>
           <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300">
             Sidewalk {Math.round(route.summary.sidewalk_true_pct)}%
@@ -106,7 +123,7 @@ function SingleRouteCard({
           )}
         </div>
 
-        {route.reasons.length > 0 && (
+        {!ranked && route.reasons.length > 0 && (
           <ul className="mt-2.5 space-y-1 border-t border-slate-800/80 pt-2 text-[11px] leading-relaxed text-slate-300">
             {route.reasons.map((reason, idx) => (
               <li key={idx} className="flex items-start gap-1.5">
@@ -123,6 +140,10 @@ function SingleRouteCard({
 
 export function RouteComparisonCards({
   routes,
+  ranked,
+  crimeStatus,
+  crimeSource,
+  crimeAsOf,
   activeProfile,
   loading,
   error,
@@ -156,7 +177,29 @@ export function RouteComparisonCards({
         </div>
       )}
 
-      {routes && (
+      {ranked && (
+        <div className="space-y-2.5">
+          {crimeStatus === "unavailable" && <p className="text-xs text-slate-400">Night crime data unavailable</p>}
+          {crimeStatus === "limited" && <p className="text-xs text-slate-400">Limited night crime coverage for this trip</p>}
+          {crimeSource && crimeAsOf && (
+            <p className="text-xs text-slate-400">{crimeSource} · Reported incidents through {crimeAsOf}</p>
+          )}
+          {ranked.filter((item) => item.safety_index !== null).length < 2 && (
+            <p className="text-xs text-slate-400">Ordered by distance · Limited safety data for comparison</p>
+          )}
+          {ranked.map((item, index) => (
+            <SingleRouteCard
+              key={item.route_id}
+              route={item.route}
+              ranked={item}
+              rank={index + 1}
+              isActive={activeProfile === item.route_id}
+              onSelect={() => onSelectProfile(item.route_id)}
+            />
+          ))}
+        </div>
+      )}
+      {routes && !ranked && (
         <div className="space-y-2.5">
           {ROUTE_PROFILE_ORDER.map((key) => (
             <SingleRouteCard

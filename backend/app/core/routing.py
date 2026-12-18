@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
@@ -175,6 +176,8 @@ class RouteResult:
     reasons: list[str]
     cost_breakdown: CostBreakdown = CostBreakdown()
     active_reports: tuple[CommunityReport, ...] = ()
+    edge_ids: tuple[str, ...] = ()
+    path_distance_m: float = 0.0
 
 
 def lighting_penalty_factor(edge: Edge) -> float:
@@ -314,6 +317,7 @@ def _search_shortest_path(
     *,
     use_heuristic: bool,
     context: DynamicRoutingContext | None = None,
+    search_penalty: Callable[[Edge], float] | None = None,
 ) -> tuple[list[str], list[Edge], float]:
     if start_id not in graph.nodes:
         raise ValueError(f"Unknown origin node_id: {start_id!r}")
@@ -324,7 +328,7 @@ def _search_shortest_path(
         return [start_id], [], 0.0
 
     goal_node = graph.nodes[goal_id]
-    lb_cost_per_m = compute_lower_bound_cost_per_m(graph, weights) if use_heuristic else 0.0
+    lb_cost_per_m = weights.w_d * graph.distance_lower_bound_per_m if use_heuristic else 0.0
     if context is not None and not (
         (weights.w_weather and context.weather_exposure) or (weights.w_reports and context.edge_reports)
     ):
@@ -352,6 +356,8 @@ def _search_shortest_path(
 
         for edge in graph.adjacency.get(u_id, ()):
             cost = edge_cost(edge, weights, context)
+            if search_penalty is not None:
+                cost += search_penalty(edge)
             tentative_g = g_curr + cost
             if not math.isfinite(tentative_g):
                 raise ValueError("Total path cost must be finite.")
@@ -439,14 +445,10 @@ def _summarize_path(
     nearest_fac = round(min(fac_dists), 1) if fac_dists else None
 
     nearby_ids: set[str] = set()
-    support_facilities = [f for f in graph.facilities if f.category != "street_lamp"]
-    if support_facilities:
-        seen_nodes: set[str] = {path_edges[0].source, *(e.target for e in path_edges)}
-        for nid in seen_nodes:
-            node = graph.nodes[nid]
-            for fac in support_facilities:
-                if haversine_m(node.lat, node.lng, fac.lat, fac.lng) <= 300.0:
-                    nearby_ids.add(fac.facility_id)
+    seen_nodes = {path_edges[0].source, *(edge.target for edge in path_edges)}
+    for node_id in seen_nodes:
+        node = graph.nodes[node_id]
+        nearby_ids.update(graph.nearby_support_ids(node.lat, node.lng, 300.0))
 
     def pct(part: float) -> float:
         return round((part / total_distance_m) * 100.0, 1)
@@ -533,6 +535,7 @@ def route_single_profile(
     walking_speed_mps: float = DEFAULT_WALKING_SPEED_MPS,
     baseline_distance_m: float | None = None,
     context: DynamicRoutingContext | None = None,
+    search_penalty: Callable[[Edge], float] | None = None,
 ) -> RouteResult:
     """Compute a single pedestrian route using either A* or Dijkstra."""
     if algorithm not in ("astar", "dijkstra"):
@@ -547,11 +550,14 @@ def route_single_profile(
         weights,
         use_heuristic=(algorithm == "astar"),
         context=context,
+        search_penalty=search_penalty,
     )
 
     raw_distance_m = sum(e.distance_m for e in path_edges)
     distance_m = round(raw_distance_m, 2)
     estimated_time_min = round((raw_distance_m / walking_speed_mps) / 60.0, 2)
+    if search_penalty is not None:
+        total_cost = sum(edge_cost(edge, weights, context) for edge in path_edges)
     route_cost = round(total_cost, 3)
     coordinates = _assemble_coordinates(graph, node_ids, path_edges)
     data_confidence = _compute_data_confidence(path_edges, raw_distance_m)
@@ -597,6 +603,8 @@ def route_single_profile(
         reasons=reasons,
         cost_breakdown=breakdown,
         active_reports=tuple(active_reports.values()),
+        edge_ids=tuple(edge.edge_id for edge in path_edges),
+        path_distance_m=raw_distance_m,
     )
 
 

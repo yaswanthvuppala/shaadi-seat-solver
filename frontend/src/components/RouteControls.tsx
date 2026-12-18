@@ -1,3 +1,4 @@
+import { PlaceSearchField } from "@/components/PlaceSearchField";
 import { ArrowUpDown, Building2, CloudSun, Flag, Lightbulb, MapPin, MessageSquareWarning, RotateCcw } from "lucide-react";
 import {
   DEMO_LOCATIONS,
@@ -6,7 +7,7 @@ import {
   ROUTE_PROFILE_ORDER,
 } from "@/lib/constants";
 import { formatCoord } from "@/lib/format";
-import type { Coordinate, RouteProfileKey } from "@/types/api";
+import type { Coordinate, PlaceMatch, RouteDisplayKey, RouteProfileKey } from "@/types/api";
 
 export type MapInteractionMode = "origin" | "destination" | "report";
 
@@ -14,7 +15,13 @@ interface RouteControlsProps {
   origin: Coordinate | null;
   destination: Coordinate | null;
   interactionMode: MapInteractionMode;
-  activeProfile: RouteProfileKey;
+  activeProfile: RouteDisplayKey;
+  cityId: string;
+  searchAvailable: boolean;
+  originLabel: string | null;
+  destinationLabel: string | null;
+  nightWalk: boolean;
+  showProfiles: boolean;
   avoidPoorLighting: boolean;
   weatherAware: boolean;
   showFacilities: boolean;
@@ -22,6 +29,8 @@ interface RouteControlsProps {
   facilitiesCount: number;
   reportsCount: number;
   onChangeMode: (mode: MapInteractionMode) => void;
+  onSelectPlace: (point: "origin" | "destination", match: PlaceMatch) => void;
+  onToggleNightWalk: (checked: boolean) => void;
   onSelectPresetPair: (origin: Coordinate, destination: Coordinate) => void;
   onSelectOriginLandmark: (coord: Coordinate) => void;
   onSelectDestinationLandmark: (coord: Coordinate) => void;
@@ -39,6 +48,12 @@ export function RouteControls({
   destination,
   interactionMode,
   activeProfile,
+  cityId,
+  searchAvailable,
+  originLabel,
+  destinationLabel,
+  nightWalk,
+  showProfiles,
   avoidPoorLighting,
   weatherAware,
   showFacilities,
@@ -46,6 +61,8 @@ export function RouteControls({
   facilitiesCount,
   reportsCount,
   onChangeMode,
+  onSelectPlace,
+  onToggleNightWalk,
   onSelectPresetPair,
   onSelectOriginLandmark,
   onSelectDestinationLandmark,
@@ -142,9 +159,9 @@ export function RouteControls({
         </div>
 
         <p className="mt-2 text-[11px] text-slate-400">
-          {interactionMode === "origin" && "Click anywhere in Madhapur on the map to set Origin."}
+          {interactionMode === "origin" && "Click the map within the coverage area to set Origin."}
           {interactionMode === "destination" &&
-            "Click anywhere in Madhapur on the map to set Destination."}
+            "Click the map within the coverage area to set Destination."}
           {interactionMode === "report" &&
             "Click on the map where you observed a pedestrian hazard to open the report form."}
         </p>
@@ -153,18 +170,28 @@ export function RouteControls({
           <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
             <span className="font-medium text-emerald-300">A · Origin</span>
             <span className="font-mono text-[11px] text-slate-300">
-              {origin ? formatCoord(origin) : "Click map or select preset"}
+              {origin ? originLabel ?? formatCoord(origin) : "Search or choose on map"}
             </span>
           </div>
           <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5">
             <span className="font-medium text-rose-300">B · Destination</span>
             <span className="font-mono text-[11px] text-slate-300">
-              {destination ? formatCoord(destination) : "Click map or select preset"}
+              {destination ? destinationLabel ?? formatCoord(destination) : "Search or choose on map"}
             </span>
           </div>
         </div>
 
-        <div className="mt-3 space-y-2">
+        {searchAvailable ? (
+          <div className="mt-3 space-y-2" key={cityId}>
+            <PlaceSearchField cityId={cityId} label="Origin place" onSelect={(place) => onSelectPlace("origin", place)} />
+            <PlaceSearchField cityId={cityId} label="Destination place" onSelect={(place) => onSelectPlace("destination", place)} />
+            <a className="text-[10px] text-slate-400 underline" href="https://docs.aws.amazon.com/location/latest/developerguide/data-attribution.html" target="_blank" rel="noreferrer">Place search data attribution</a>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs text-slate-400">Online search is unavailable. Choose trip points on the map.</p>
+        )}
+
+        {cityId === "madhapur" && <div className="mt-3 space-y-2">
           <label className="block text-[11px] font-medium text-slate-400">
             Demo Route Presets
             <select
@@ -228,7 +255,7 @@ export function RouteControls({
               </select>
             </label>
           </div>
-        </div>
+        </div>}
       </section>
 
       {/* Route Preference Profile & Dynamic Toggles */}
@@ -237,7 +264,12 @@ export function RouteControls({
           Route Preferences
         </h2>
 
-        <div className="mt-2.5 grid grid-cols-3 gap-1.5" role="group" aria-label="Route profile">
+        <label className="mt-2.5 flex items-center justify-between rounded-lg border border-slate-800 px-2.5 py-2 text-xs">
+          <span className="font-medium">Night walk</span>
+          <input type="checkbox" checked={nightWalk} onChange={(event) => onToggleNightWalk(event.target.checked)} className="accent-teal-400" />
+        </label>
+
+        {showProfiles && <div className="mt-2.5 grid grid-cols-3 gap-1.5" role="group" aria-label="Route profile">
           {ROUTE_PROFILE_ORDER.map((profileKey) => {
             const meta = ROUTE_PROFILE_META[profileKey];
             const selected = activeProfile === profileKey;
@@ -262,7 +294,7 @@ export function RouteControls({
               </button>
             );
           })}
-        </div>
+        </div>}
 
         <div className="mt-3 space-y-2">
           <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">

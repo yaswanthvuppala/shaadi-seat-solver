@@ -10,14 +10,17 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 from urllib.parse import unquote, urlparse
 
 from backend.app.core.geo import EARTH_RADIUS_M as EARTH_RADIUS_M
 from backend.app.core.geo import haversine_m as haversine_m
-from backend.app.core.geo import nearest_node
+from backend.app.core.geo import PointIndex, nearest_node
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 DEFAULT_MAX_SNAP_DISTANCE_M = 1_000.0
@@ -122,9 +125,9 @@ class PedestrianGraph:
 
     def __init__(
         self,
-        nodes_data: Sequence[Mapping[str, Any]],
-        edges_data: Sequence[Mapping[str, Any]],
-        facilities_data: Sequence[Mapping[str, Any]],
+        nodes_data: Iterable[Mapping[str, Any]],
+        edges_data: Iterable[Mapping[str, Any]],
+        facilities_data: Iterable[Mapping[str, Any]],
     ) -> None:
         self.nodes: dict[str, Node] = {}
         for item in nodes_data:
@@ -142,6 +145,8 @@ class PedestrianGraph:
 
         if not self.nodes:
             raise ValueError("Cannot construct PedestrianGraph from empty nodes dataset.")
+        self._node_index = PointIndex(self.nodes.values())
+        self._node_order = {node_id: index for index, node_id in enumerate(self.nodes)}
 
         lats = [n.lat for n in self.nodes.values()]
         lngs = [n.lng for n in self.nodes.values()]
@@ -163,8 +168,9 @@ class PedestrianGraph:
             for item in facilities_data
         ]
 
-        support_facilities = [f for f in self.facilities if f.category != "street_lamp"]
-        street_lamps = [f for f in self.facilities if f.category == "street_lamp"]
+        self._facility_index = PointIndex(self.facilities)
+        self._support_index = PointIndex(f for f in self.facilities if f.category != "street_lamp")
+        lamp_index = PointIndex(f for f in self.facilities if f.category == "street_lamp")
 
         self.edges: list[Edge] = []
         self.edges_by_id: dict[str, Edge] = {}
@@ -186,18 +192,8 @@ class PedestrianGraph:
             geometry = tuple((float(pt[0]), float(pt[1])) for pt in raw_geom)
 
             mid_lat, mid_lng = _edge_midpoint(geometry, source_node, target_node)
-            nearest_facility_m: float | None = None
-            if support_facilities:
-                nearest_facility_m = min(
-                    haversine_m(mid_lat, mid_lng, fac.lat, fac.lng)
-                    for fac in support_facilities
-                )
-
-            nearby_lamp = any(
-                haversine_m(mid_lat, mid_lng, lamp.lat, lamp.lng)
-                <= STREET_LAMP_PROXIMITY_M
-                for lamp in street_lamps
-            )
+            nearest_facility_m = self._nearest_support_distance(mid_lat, mid_lng)
+            nearby_lamp = next(lamp_index.within(mid_lat, mid_lng, STREET_LAMP_PROXIMITY_M), None) is not None
 
             hav_len = haversine_m(
                 source_node.lat,
@@ -227,6 +223,26 @@ class PedestrianGraph:
             self.edges_by_id[edge.edge_id] = edge
             self.adjacency[source_id].append(edge)
 
+        self.distance_lower_bound_per_m = min(
+            (edge.distance_m / edge.haversine_length_m for edge in self.edges if edge.haversine_length_m > 0),
+            default=0.0,
+        )
+
+    def _nearest_support_distance(self, lat: float, lng: float) -> float | None:
+        if not self._support_index.points:
+            return None
+        for radius in (800.0, 2_400.0, 7_200.0):
+            best = min(
+                (distance for _, distance in self._support_index.within(lat, lng, radius)),
+                default=None,
+            )
+            if best is not None:
+                return best
+        return min(haversine_m(lat, lng, facility.lat, facility.lng) for facility in self._support_index.points)
+
+    def nearby_support_ids(self, lat: float, lng: float, radius_m: float) -> set[str]:
+        return {facility.facility_id for facility, _ in self._support_index.within(lat, lng, radius_m)}
+
     def nearest_node(
         self,
         lat: float,
@@ -234,6 +250,15 @@ class PedestrianGraph:
         max_distance_m: float | None = DEFAULT_MAX_SNAP_DISTANCE_M,
     ) -> SnapResult:
         """Snap (lat, lng) to the closest graph node using Haversine distance."""
+        if max_distance_m is not None:
+            candidate = min(
+                self._node_index.within(lat, lng, max_distance_m),
+                key=lambda match: (match[1], self._node_order[match[0].node_id]),
+                default=None,
+            )
+            if candidate is not None:
+                return SnapResult(*candidate)
+
         best_node, best_distance = nearest_node(lat, lng, self.nodes.values())
 
         if max_distance_m is not None and best_distance > max_distance_m:
@@ -243,6 +268,62 @@ class PedestrianGraph:
             )
 
         return SnapResult(node=best_node, distance_m=best_distance)
+
+    @cached_property
+    def _walking_components(self) -> dict[str, str]:
+        """Group nodes connected by pedestrian segments in either direction."""
+        parents = {node_id: node_id for node_id in self.nodes}
+        counts = dict.fromkeys(self.nodes, 1)
+
+        def root(node_id: str) -> str:
+            while parents[node_id] != node_id:
+                parents[node_id] = parents[parents[node_id]]
+                node_id = parents[node_id]
+            return node_id
+
+        for edge in self.edges:
+            source, target = root(edge.source), root(edge.target)
+            if source == target:
+                continue
+            if counts[source] < counts[target]:
+                source, target = target, source
+            parents[target] = source
+            counts[source] += counts[target]
+        return {node_id: root(node_id) for node_id in self.nodes}
+
+    def connected_snap_pair(
+        self,
+        origin: tuple[float, float],
+        destination: tuple[float, float],
+        max_distance_m: float,
+        extra_distance_m: float,
+    ) -> tuple[SnapResult, SnapResult]:
+        """Try nearby points on a shared walking component when the first snaps are isolated."""
+        first = self.nearest_node(*origin, max_distance_m=max_distance_m)
+        last = self.nearest_node(*destination, max_distance_m=max_distance_m)
+        components = self._walking_components
+        if components[first.node.node_id] == components[last.node.node_id]:
+            return first, last
+
+        def nearest_by_component(coordinate: tuple[float, float], initial: SnapResult) -> dict[str, SnapResult]:
+            radius = min(max_distance_m, initial.distance_m + extra_distance_m)
+            matches = sorted(
+                self._node_index.within(*coordinate, radius),
+                key=lambda item: (item[1], self._node_order[item[0].node_id]),
+            )
+            result: dict[str, SnapResult] = {}
+            for node, distance in matches:
+                result.setdefault(components[node.node_id], SnapResult(node, distance))
+            return result
+
+        starts = nearest_by_component(origin, first)
+        ends = nearest_by_component(destination, last)
+        pairs = [
+            (start, ends[component])
+            for component, start in starts.items()
+            if component in ends and start.node.node_id != ends[component].node.node_id
+        ]
+        return min(pairs, key=lambda pair: pair[0].distance_m + pair[1].distance_m, default=(first, last))
 
     def snap_to_nearest_node(
         self,
@@ -265,12 +346,10 @@ class PedestrianGraph:
         normalized_cat = category.strip().lower() if category else None
         matches: list[NearbyFacility] = []
 
-        for fac in self.facilities:
+        for fac, dist in self._facility_index.within(lat, lng, radius_m):
             if normalized_cat and fac.category != normalized_cat:
                 continue
-            dist = haversine_m(lat, lng, fac.lat, fac.lng)
-            if dist <= radius_m:
-                matches.append(NearbyFacility(facility=fac, distance_m=dist))
+            matches.append(NearbyFacility(facility=fac, distance_m=dist))
 
         matches.sort(key=lambda item: (item.distance_m, item.facility.facility_id))
         return matches
@@ -323,15 +402,40 @@ def resolve_data_source(data_source: str | Path | None = None) -> str:
     return str(DEFAULT_DATA_DIR)
 
 
+def _stream_graph_rows(directory: str | Path, filename: str, s3_client: Any | None = None) -> Iterator[Mapping[str, Any]]:
+    import ijson
+
+    if isinstance(directory, str):
+        bucket, prefix = _parse_s3_uri(directory)
+        key = f"{prefix}/{filename}" if prefix else filename
+        with closing(s3_client.get_object(Bucket=bucket, Key=key)["Body"]) as body:
+            yield from ijson.items(body, "item", use_float=True)
+    else:
+        with (directory / filename).open("rb") as handle:
+            yield from ijson.items(handle, "item", use_float=True)
+
+
 def load_graph(
     data_source: str | Path | None = None,
     *,
     s3_client: Any | None = None,
+    stream: bool = False,
 ) -> PedestrianGraph:
     """Load nodes, edges, and facilities from local disk or an S3 URI into memory."""
     resolved = resolve_data_source(data_source)
 
     if resolved.startswith("s3://"):
+        if stream:
+            if s3_client is None:
+                import boto3
+
+                with closing(boto3.client("s3")) as client:
+                    return load_graph(resolved, s3_client=client, stream=True)
+            return PedestrianGraph(
+                _stream_graph_rows(resolved, "nodes.json", s3_client),
+                _stream_graph_rows(resolved, "edges.json", s3_client),
+                _stream_graph_rows(resolved, "facilities.json", s3_client),
+            )
         nodes_data = _load_json_s3(resolved, "nodes.json", s3_client=s3_client)
         edges_data = _load_json_s3(resolved, "edges.json", s3_client=s3_client)
         facilities_data = _load_json_s3(resolved, "facilities.json", s3_client=s3_client)
@@ -345,6 +449,13 @@ def load_graph(
         local_dir = Path(path_str)
     else:
         local_dir = Path(resolved)
+
+    if stream:
+        return PedestrianGraph(
+            _stream_graph_rows(local_dir, "nodes.json"),
+            _stream_graph_rows(local_dir, "edges.json"),
+            _stream_graph_rows(local_dir, "facilities.json"),
+        )
 
     nodes_data = _load_json_local(local_dir, "nodes.json")
     edges_data = _load_json_local(local_dir, "edges.json")

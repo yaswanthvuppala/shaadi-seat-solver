@@ -5,6 +5,7 @@ __pycache__/
 *$py.class
 .pytest_cache/
 .ruff_cache/
+/cache/metros/
 
 # Node / Next.js
 frontend/node_modules/

@@ -155,6 +155,69 @@ describe("WarmRouteWorkspace", () => {
     vi.stubGlobal("fetch", fetchMock);
   });
 
+  it("searches for metro places and shows why a longer nighttime route qualifies", async () => {
+    const user = userEvent.setup();
+    const fallback = fetchMock.getMockImplementation()!;
+    const reply = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/coverage")) {
+        return reply({
+          version: "metro-test",
+          search_available: true,
+          cities: [{ id: "delhi", name: "Delhi", center: { lat: 28.61, lng: 77.21 }, bounds: [77, 28.5, 77.5, 28.8] }],
+        });
+      }
+      if (url.endsWith("/api/v1/places/search")) {
+        const query = JSON.parse(String(init?.body)).query;
+        return reply({ places: [{
+          place_id: query, name: query, address: "Delhi", lat: 28.61,
+          lng: query === "India Gate" ? 77.21 : 77.22,
+        }] });
+      }
+      if (url.endsWith("/api/v1/route")) {
+        const base = makeMockRouteResponse();
+        return reply({
+          ...base,
+          city_id: "delhi",
+          night_walk: true,
+          crime_status: "available",
+          crime_source: "Police data fixture",
+          crime_as_of: "2026-12-01",
+          ranked_routes: [{
+            route_id: "alternative",
+            route: base.routes.balanced,
+            safety_index: 85,
+            evidence_coverage: 0.75,
+            crime_coverage: 0.9,
+            crime_used: true,
+            extra_distance_m: 390,
+            extra_time_min: 5,
+            detour_pct: 39,
+            detour_reason: "Uses less distance in areas with higher reported nighttime crime.",
+          }],
+        });
+      }
+      return fallback(input, init);
+    });
+
+    render(<WarmRouteWorkspace />);
+    await user.selectOptions(await screen.findByLabelText("Walking area"), "delhi");
+    expect(screen.queryByLabelText("Demo Route Presets")).not.toBeInTheDocument();
+    const nightToggle = screen.getByRole("checkbox", { name: "Night walk" });
+    if (!(nightToggle as HTMLInputElement).checked) await user.click(nightToggle);
+    await user.type(screen.getByLabelText("Origin place", { selector: "input" }), "India Gate{Enter}");
+    await user.click(await screen.findByRole("button", { name: "India Gate Delhi" }));
+    await user.type(screen.getByLabelText("Destination place", { selector: "input" }), "National Museum{Enter}");
+    await user.click(await screen.findByRole("button", { name: "National Museum Delhi" }));
+
+    expect(await screen.findByText("85/100")).toBeInTheDocument();
+    expect(screen.getByText(/39% longer/)).toBeInTheDocument();
+    expect(screen.getByText(/Uses less distance in areas with higher reported nighttime crime/)).toBeInTheDocument();
+    const request = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/api/v1/route"));
+    expect(JSON.parse(request?.[1]?.body)).toMatchObject({ city_id: "delhi", night_walk: true });
+  });
+
   it("renders disclaimer, weather widget, and triggers route API calls with preference toggles", async () => {
     const user = userEvent.setup();
     render(<WarmRouteWorkspace />);

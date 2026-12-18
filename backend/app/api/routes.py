@@ -5,16 +5,22 @@ from __future__ import annotations
 import math
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from backend.app.api.schemas import (
+    CityOutput,
     CoordinateOutput,
+    CoverageResponse,
     CostBreakdownOutput,
     GeoJSONLineString,
     NearbyFacilityOutput,
     NearbyPlacesResponse,
     NearbyReportOutput,
     NearbyReportsResponse,
+    PlaceMatchOutput,
+    PlaceSearchInput,
+    PlaceSearchResponse,
+    RankedRouteOutput,
     ReportInput,
     ReportOutput,
     RouteOptionOutput,
@@ -27,18 +33,15 @@ from backend.app.api.schemas import (
     WeatherResponse,
     WeightsOutput,
 )
-from backend.app.graph import (
-    DEFAULT_MAX_SNAP_DISTANCE_M,
-    OutOfBoundsError,
-    PedestrianGraph,
-    load_graph,
-)
+from backend.app.core.night_crime import night_walk_now
+from backend.app.graph import DEFAULT_MAX_SNAP_DISTANCE_M, OutOfBoundsError
+from backend.app.metros import METRO_SNAP_DISTANCE_M, PILOT_ID, CityCatalog, MetroDataError
+from backend.app.places import PlaceSearch, PlaceSearchUnavailable
 from backend.app.reports import MAX_SEARCH_RADIUS_M, ReportStorageError
 from backend.app.routing import (
     RouteNotFoundError,
     RouteResult,
     RoutingPreferences,
-    compute_route_profiles,
 )
 from backend.app.services import RouteSnapshot, RoutingEnvironment
 
@@ -53,13 +56,50 @@ Longitude = Annotated[float, Query(ge=-180, le=180, allow_inf_nan=False)]
 router = APIRouter(prefix="/api/v1")
 
 
-def get_graph(request: Request) -> PedestrianGraph:
-    """Retrieve the cached in-memory graph, lazily loading it if needed."""
-    graph: PedestrianGraph | None = getattr(request.app.state, "graph", None)
-    if graph is None:
-        graph = load_graph()
-        request.app.state.graph = graph
-    return graph
+def get_cities(request: Request) -> CityCatalog:
+    return request.app.state.cities.current()
+
+
+def get_place_search(request: Request) -> PlaceSearch | None:
+    return request.app.state.place_search
+
+
+@router.get("/coverage", response_model=CoverageResponse, tags=["routing"])
+def get_coverage(
+    cities: CityCatalog = Depends(get_cities),
+    search: PlaceSearch | None = Depends(get_place_search),
+) -> CoverageResponse:
+    return CoverageResponse(
+        version=cities.version,
+        search_available=search is not None,
+        cities=[
+            CityOutput(
+                id=area.id, name=area.name,
+                center=CoordinateOutput(lat=area.center[0], lng=area.center[1]), bounds=area.bounds,
+            )
+            for area in cities.areas.values()
+        ],
+    )
+
+
+@router.post("/places/search", response_model=PlaceSearchResponse, tags=["routing"])
+def search_places(
+    payload: PlaceSearchInput,
+    response: Response,
+    cities: CityCatalog = Depends(get_cities),
+    search: PlaceSearch | None = Depends(get_place_search),
+) -> PlaceSearchResponse:
+    area = cities.areas.get(payload.city_id)
+    if area is None:
+        raise HTTPException(status_code=400, detail="Choose a supported city for place search.")
+    if search is None:
+        raise HTTPException(status_code=503, detail="Place search is unavailable. You can still choose points on the map.")
+    try:
+        matches = search.search(area, payload.query)
+    except PlaceSearchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return PlaceSearchResponse(places=[PlaceMatchOutput.model_validate(match) for match in matches])
 
 
 def get_routing_environment(request: Request) -> RoutingEnvironment:
@@ -112,41 +152,52 @@ def _to_route_option(result: RouteResult, snapshot: RouteSnapshot) -> RouteOptio
 @router.post("/route", response_model=RouteResponse, tags=["routing"])
 def compute_routes(
     payload: RouteRequest,
-    graph: PedestrianGraph = Depends(get_graph),
+    cities: CityCatalog = Depends(get_cities),
     environment: RoutingEnvironment = Depends(get_routing_environment),
 ) -> RouteResponse:
-    """Compute fastest, balanced, and infrastructure-preferred pedestrian routes."""
+    """Return traditional profiles and ranked short pedestrian routes."""
+    origin = payload.origin.lat, payload.origin.lng
+    destination = payload.destination.lat, payload.destination.lng
+    prefs = RoutingPreferences(**payload.preferences.model_dump()) if payload.preferences else RoutingPreferences()
+    night_walk = night_walk_now() if payload.night_walk is None else payload.night_walk
+
     try:
-        origin_snap = graph.nearest_node(
-            payload.origin.lat,
-            payload.origin.lng,
-            max_distance_m=DEFAULT_MAX_SNAP_DISTANCE_M,
-        )
-        dest_snap = graph.nearest_node(
-            payload.destination.lat,
-            payload.destination.lng,
-            max_distance_m=DEFAULT_MAX_SNAP_DISTANCE_M,
+        area = cities.find((origin, destination), payload.city_id)
+        planned = environment.plan(
+            area, cities.network(area), origin, destination,
+            preferences=prefs, algorithm=payload.algorithm, night_walk=night_walk,
         )
     except OutOfBoundsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    prefs_in = payload.preferences
-    preferences = RoutingPreferences(**prefs_in.model_dump()) if prefs_in else RoutingPreferences()
-    snapshot = environment.snapshot(
-        origin_snap.node, dest_snap.node, weather_aware=preferences.weather_aware
-    )
-
-    try:
-        results = compute_route_profiles(
-            graph,
-            origin_snap.node.node_id,
-            dest_snap.node.node_id,
-            preferences=preferences,
-            algorithm=payload.algorithm,
-            context=snapshot.context,
-        )
+    except MetroDataError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RouteNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail="No pedestrian path connects the selected points.") from exc
+
+    origin_snap, dest_snap = planned.origin, planned.destination
+    snapshot = planned.snapshot
+    results = {name: _to_route_option(result, snapshot) for name, result in planned.profiles.items()}
+    ranked = [
+        RankedRouteOutput(
+            route_id=item.route_id,
+            route=results[item.route.profile] if item.route_id in results else _to_route_option(item.route, snapshot),
+            safety_index=item.safety_index,
+            evidence_coverage=item.evidence_coverage,
+            crime_coverage=item.crime_coverage,
+            crime_used=item.crime_used,
+            extra_distance_m=item.extra_distance_m,
+            extra_time_min=item.extra_time_min,
+            detour_pct=item.detour_pct,
+            detour_reason=item.detour_reason,
+        )
+        for item in planned.ranked
+    ]
+    crime_status = "off"
+    if night_walk:
+        if planned.crime is None:
+            crime_status = "unavailable"
+        else:
+            crime_status = "available" if any(item.crime_used for item in ranked) else "limited"
 
     return RouteResponse(
         origin=CoordinateOutput(lat=payload.origin.lat, lng=payload.origin.lng),
@@ -164,9 +215,9 @@ def compute_routes(
             snap_distance_m=round(dest_snap.distance_m, 2),
         ),
         routes=RouteProfilesOutput(
-            fastest=_to_route_option(results["fastest"], snapshot),
-            balanced=_to_route_option(results["balanced"], snapshot),
-            infrastructure_preferred=_to_route_option(results["infrastructure_preferred"], snapshot),
+            fastest=results["fastest"],
+            balanced=results["balanced"],
+            infrastructure_preferred=results["infrastructure_preferred"],
         ),
         disclaimer=SAFETY_DISCLAIMER,
         weather=RouteWeatherOutput(
@@ -180,6 +231,12 @@ def compute_routes(
             ),
         ),
         reports_available=snapshot.reports_available,
+        city_id=area.id,
+        night_walk=night_walk,
+        ranked_routes=ranked,
+        crime_status=crime_status,
+        crime_source=planned.crime.source if planned.crime else None,
+        crime_as_of=planned.crime.window_end if planned.crime else None,
     )
 
 
@@ -199,17 +256,25 @@ def get_weather(
     status_code=status.HTTP_201_CREATED,
     tags=["community reports"],
     responses={
-        400: {"description": "Outside pilot coverage"},
+        400: {"description": "Outside walking coverage"},
         503: {"description": "Report storage unavailable"},
     },
 )
 def create_report(
     payload: ReportInput,
+    cities: CityCatalog = Depends(get_cities),
     environment: RoutingEnvironment = Depends(get_routing_environment),
 ) -> ReportOutput:
     """Record an unverified hazard report with a server-issued ID and UTC expiration."""
     try:
-        report = environment.reports.create(**payload.model_dump())
+        area = cities.find(((payload.lat, payload.lng),), payload.city_id)
+        report = environment.reports.create(
+            **payload.model_dump(exclude={"city_id"}),
+            graph=cities.network(area).graph,
+            max_distance_m=DEFAULT_MAX_SNAP_DISTANCE_M if area.id == PILOT_ID else METRO_SNAP_DISTANCE_M,
+        )
+    except MetroDataError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OutOfBoundsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ReportStorageError as exc:
@@ -262,14 +327,19 @@ def get_nearby_places(
         default=None,
         description="Optional facility category filter (hospital, clinic, police, pharmacy, street_lamp).",
     ),
-    graph: PedestrianGraph = Depends(get_graph),
+    city_id: str | None = Query(default=None, max_length=40),
+    cities: CityCatalog = Depends(get_cities),
 ) -> NearbyPlacesResponse:
     """Return support facilities within ``radius_m`` sorted by ascending distance."""
     if not (math.isfinite(lat) and math.isfinite(lng) and math.isfinite(radius_m)):
         raise HTTPException(status_code=422, detail="Coordinates and radius_m must be finite numbers.")
 
     try:
+        area = cities.find(((lat, lng),), city_id)
+        graph = cities.network(area).graph
         graph.nearest_node(lat, lng, max_distance_m=NEARBY_MAX_COVERAGE_DISTANCE_M)
+    except MetroDataError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except OutOfBoundsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -6,31 +6,34 @@ import {
   FACILITY_CATEGORY_META,
   HAZARD_CATEGORY_LABELS,
   MADHAPUR_CENTER,
-  ROUTE_PROFILE_META,
+  MAP_ROUTE_META,
+  MAP_ROUTE_ORDER,
   ROUTE_PROFILE_ORDER,
 } from "@/lib/constants";
 import { formatDistance } from "@/lib/format";
 import type {
+  CityArea,
   Coordinate,
   NearbyFacility,
   NearbyReport,
-  RouteProfileKey,
+  RouteDisplayKey,
   RouteResponse,
 } from "@/types/api";
 import type { MapInteractionMode } from "@/components/RouteControls";
 
 interface WarmRouteMapProps {
+  city: CityArea;
   origin: Coordinate | null;
   destination: Coordinate | null;
   interactionMode: MapInteractionMode;
   routeResponse: RouteResponse | null;
-  activeProfile: RouteProfileKey;
+  activeProfile: RouteDisplayKey;
   facilities: NearbyFacility[];
   reports: NearbyReport[];
   showFacilities: boolean;
   showReports: boolean;
   onMapClick: (coord: Coordinate) => void;
-  onSelectProfile: (profile: RouteProfileKey) => void;
+  onSelectProfile: (profile: RouteDisplayKey) => void;
 }
 
 const OPENFREEMAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
@@ -90,6 +93,7 @@ function buildReportPopupNode(report: NearbyReport): HTMLDivElement {
 }
 
 export function WarmRouteMap({
+  city,
   origin,
   destination,
   interactionMode,
@@ -125,18 +129,25 @@ export function WarmRouteMap({
       style: OPENFREEMAP_STYLE_URL,
       center: [MADHAPUR_CENTER.lng, MADHAPUR_CENTER.lat],
       zoom: 14.5,
-      minZoom: 12,
+      minZoom: 2,
       maxZoom: 19,
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
     map.on("load", () => {
-      for (const profile of ROUTE_PROFILE_ORDER) {
+      map.addSource("walking-coverage", { type: "geojson", data: emptyFeatureCollection() });
+      map.addLayer({
+        id: "walking-coverage-outline",
+        type: "line",
+        source: "walking-coverage",
+        paint: { "line-color": "#14b8a6", "line-width": 2, "line-dasharray": [2, 2] },
+      });
+      for (const profile of MAP_ROUTE_ORDER) {
         const sourceId = `route-source-${profile}`;
         const casingId = `route-casing-${profile}`;
         const lineId = `route-line-${profile}`;
-        const color = ROUTE_PROFILE_META[profile].color;
+        const color = MAP_ROUTE_META[profile].color;
 
         map.addSource(sourceId, {
           type: "geojson",
@@ -185,14 +196,14 @@ export function WarmRouteMap({
     });
 
     map.on("click", (event) => {
-      const routeLayerIds = ROUTE_PROFILE_ORDER.map((profile) => `route-line-${profile}`).filter(
+      const routeLayerIds = MAP_ROUTE_ORDER.map((profile) => `route-line-${profile}`).filter(
         (id) => Boolean(map.getLayer(id))
       );
       if (routeLayerIds.length > 0) {
         const hits = map.queryRenderedFeatures(event.point, { layers: routeLayerIds });
         if (hits.length > 0) {
-          const hitProfile = hits[0]?.properties?.profile as RouteProfileKey | undefined;
-          if (hitProfile && ROUTE_PROFILE_ORDER.includes(hitProfile)) {
+          const hitProfile = hits[0]?.properties?.profile as RouteDisplayKey | undefined;
+          if (hitProfile && MAP_ROUTE_ORDER.includes(hitProfile)) {
             onSelectProfileRef.current(hitProfile);
             return;
           }
@@ -249,20 +260,39 @@ export function WarmRouteMap({
     }
   }, [origin, destination, mapReady]);
 
-  // Render all 3 returned route polylines simultaneously and highlight active selection
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    const [west, south, east, north] = city.bounds;
+    const source = map.getSource("walking-coverage") as maplibregl.GeoJSONSource;
+    source.setData({
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [[west, south], [east, south], [east, north], [west, north], [west, south]],
+      },
+    });
+    map.fitBounds([[west, south], [east, north]], { padding: 45, maxZoom: 14.5, duration: 500 });
+  }, [city, mapReady]);
+
+  // Render ranked polylines and highlight the selected route.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
 
     const allCoords: [number, number][] = [];
 
-    for (const profile of ROUTE_PROFILE_ORDER) {
+    for (const profile of MAP_ROUTE_ORDER) {
       const source = map.getSource(`route-source-${profile}`) as
         | maplibregl.GeoJSONSource
         | undefined;
       if (!source) continue;
 
-      const option = routeResponse?.routes[profile];
+      const option = routeResponse?.ranked_routes
+        ? routeResponse.ranked_routes.find((item) => item.route_id === profile)?.route
+        : profile === "alternative" ? undefined : routeResponse?.routes[profile];
       if (!option || option.geometry.coordinates.length < 2) {
         source.setData(emptyFeatureCollection());
         continue;
@@ -303,7 +333,7 @@ export function WarmRouteMap({
     if (!map || !mapReady) return;
 
     const ordered = [
-      ...ROUTE_PROFILE_ORDER.filter((profile) => profile !== activeProfile),
+      ...MAP_ROUTE_ORDER.filter((profile) => profile !== activeProfile),
       activeProfile,
     ];
 
@@ -386,7 +416,7 @@ export function WarmRouteMap({
     <div className="relative h-full w-full">
       <div
         ref={containerRef}
-        aria-label="Madhapur interactive pedestrian map"
+        aria-label={`${city.name} interactive pedestrian map`}
         className="h-full w-full"
       />
 
@@ -396,8 +426,9 @@ export function WarmRouteMap({
           Map Legend
         </p>
         <div className="space-y-1">
-          {ROUTE_PROFILE_ORDER.map((profile) => {
-            const meta = ROUTE_PROFILE_META[profile];
+          <div className="text-teal-300">Dashed line · Walking coverage</div>
+          {(routeResponse?.ranked_routes?.map((item) => item.route_id) ?? ROUTE_PROFILE_ORDER).map((profile) => {
+            const meta = MAP_ROUTE_META[profile];
             return (
               <div key={profile} className="flex items-center gap-2">
                 <span

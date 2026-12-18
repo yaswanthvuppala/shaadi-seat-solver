@@ -1,4 +1,25 @@
 export type RouteProfileKey = "balanced" | "fastest" | "infrastructure_preferred";
+export type RouteDisplayKey = RouteProfileKey | "alternative";
+export type CrimeStatus = "off" | "unavailable" | "limited" | "available";
+
+export interface CityArea {
+  id: string;
+  name: string;
+  center: Coordinate;
+  bounds: [number, number, number, number];
+}
+
+export interface CoverageResponse {
+  version: string | null;
+  search_available: boolean;
+  cities: CityArea[];
+}
+
+export interface PlaceMatch extends Coordinate {
+  place_id: string;
+  name: string;
+  address: string | null;
+}
 
 export type HazardCategory =
   | "streetlight_not_working"
@@ -43,6 +64,8 @@ export interface RouteRequest {
   destination: Coordinate;
   preferences?: RoutePreferences;
   algorithm?: "astar" | "dijkstra";
+  city_id?: string;
+  night_walk?: boolean;
 }
 
 export interface GeoJSONLineString {
@@ -129,6 +152,19 @@ export interface RouteWeatherSummary {
   observed_at: string | null;
 }
 
+export interface RankedRoute {
+  route_id: RouteDisplayKey;
+  route: RouteOption;
+  safety_index: number | null;
+  evidence_coverage: number;
+  crime_coverage: number | null;
+  crime_used: boolean;
+  extra_distance_m: number;
+  extra_time_min: number;
+  detour_pct: number;
+  detour_reason: string | null;
+}
+
 export interface RouteResponse {
   origin: Coordinate;
   destination: Coordinate;
@@ -138,6 +174,12 @@ export interface RouteResponse {
   disclaimer: string;
   weather: RouteWeatherSummary;
   reports_available: boolean;
+  city_id?: string;
+  night_walk?: boolean;
+  ranked_routes?: RankedRoute[];
+  crime_status?: CrimeStatus;
+  crime_source?: string | null;
+  crime_as_of?: string | null;
 }
 
 export interface WeatherResponse extends Coordinate {
@@ -179,6 +221,7 @@ export interface ReportInput {
   lat: number;
   lng: number;
   description: string;
+  city_id?: string;
 }
 
 export interface NearbyReportsResponse {

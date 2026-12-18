@@ -1,4 +1,4 @@
-import type { Coordinate, HazardCategory, RouteProfileKey } from "@/types/api";
+import type { CityArea, Coordinate, HazardCategory, RouteDisplayKey, RouteProfileKey } from "@/types/api";
 
 export const MADHAPUR_CENTER: Coordinate = {
   lat: 17.448,
@@ -11,6 +11,13 @@ export const MADHAPUR_PILOT_BOUNDS = {
   north: 17.46,
   east: 78.405,
 } as const;
+
+export const MADHAPUR_AREA: CityArea = {
+  id: "madhapur",
+  name: "Madhapur demo",
+  center: MADHAPUR_CENTER,
+  bounds: [MADHAPUR_PILOT_BOUNDS.west, MADHAPUR_PILOT_BOUNDS.south, MADHAPUR_PILOT_BOUNDS.east, MADHAPUR_PILOT_BOUNDS.north],
+};
 
 export const DISCLAIMER_TEXT =
   "Safety-aware recommendation based on available data — not a guaranteed safe route.";
@@ -125,6 +132,18 @@ export const ROUTE_PROFILE_META: Record<
     color: "#6366f1",
     badgeClass: "bg-indigo-500/15 text-indigo-200 border-indigo-400/40",
     ringClass: "border-indigo-400 ring-1 ring-indigo-400/50",
+  },
+};
+
+export const MAP_ROUTE_ORDER: RouteDisplayKey[] = [...ROUTE_PROFILE_ORDER, "alternative"];
+export const MAP_ROUTE_META = {
+  ...ROUTE_PROFILE_META,
+  alternative: {
+    label: "Alternative",
+    shortDesc: "Another short walking path",
+    color: "#38bdf8",
+    badgeClass: "bg-sky-500/15 text-sky-200 border-sky-400/40",
+    ringClass: "border-sky-400 ring-1 ring-sky-400/50",
   },
 };
 

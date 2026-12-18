@@ -33,7 +33,7 @@ export function WeatherWidget({ weather, loading, error }: WeatherWidgetProps) {
         aria-label="Current weather"
         className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
       >
-        <p className="text-xs font-medium text-slate-400">Loading Madhapur weather…</p>
+        <p className="text-xs font-medium text-slate-400">Loading area weather…</p>
       </section>
     );
   }

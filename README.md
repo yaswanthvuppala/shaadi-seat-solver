@@ -1,6 +1,8 @@
 # WarmRoute
 
-WarmRoute recommends pedestrian routes using mapped infrastructure, area weather, and unverified community observations in Madhapur, Hyderabad.
+WarmRoute recommends pedestrian routes using mapped infrastructure, area weather, and unverified community observations. The bundled demo covers Madhapur, Hyderabad. Versioned data releases expand walking and place search to 19 Indian metros.
+
+See the [metro release guide](docs/metro_release.md) for building coverage, enabling Amazon Location search, and publishing updates.
 
 ## Local setup
 

@@ -1,5 +1,7 @@
 import type {
+  CoverageResponse,
   NearbyPlacesResponse,
+  PlaceMatch,
   NearbyReportsResponse,
   ReportInput,
   ReportOutput,
@@ -67,6 +69,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export function fetchCoverage(signal?: AbortSignal): Promise<CoverageResponse> {
+  return requestJson<CoverageResponse>("/api/v1/coverage", { signal });
+}
+
+export async function searchPlaces(
+  cityId: string, query: string, signal?: AbortSignal
+): Promise<PlaceMatch[]> {
+  const result = await requestJson<{ places: PlaceMatch[] }>("/api/v1/places/search", {
+    method: "POST",
+    body: JSON.stringify({ city_id: cityId, query }),
+    cache: "no-store",
+    signal,
+  });
+  return result.places;
+}
+
 export function fetchRoutes(
   payload: RouteRequest,
   signal?: AbortSignal
@@ -97,13 +115,15 @@ export function fetchNearbyPlaces(
   lat: number,
   lng: number,
   radiusM: number = PLACES_NEARBY_RADIUS_M,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cityId?: string
 ): Promise<NearbyPlacesResponse> {
   const params = new URLSearchParams({
     lat: String(lat),
     lng: String(lng),
     radius_m: String(radiusM),
   });
+  if (cityId) params.set("city_id", cityId);
   return requestJson<NearbyPlacesResponse>(`/api/v1/places/nearby?${params.toString()}`, {
     method: "GET",
     signal,

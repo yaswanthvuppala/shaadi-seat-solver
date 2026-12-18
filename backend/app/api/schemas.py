@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -87,6 +87,8 @@ class RouteRequest(BaseModel):
     destination: CoordinateInput
     preferences: RoutePreferencesInput | None = None
     algorithm: Literal["astar", "dijkstra"] = "astar"
+    city_id: str | None = Field(default=None, max_length=40)
+    night_walk: bool | None = None
 
 
 class GeoJSONLineString(BaseModel):
@@ -130,6 +132,7 @@ class ReportInput(BaseModel):
     lat: float = Field(strict=True, ge=-90, le=90, allow_inf_nan=False)
     lng: float = Field(strict=True, ge=-180, le=180, allow_inf_nan=False)
     description: str = Field(min_length=1, max_length=MAX_DESCRIPTION_LENGTH)
+    city_id: str | None = Field(default=None, max_length=40)
 
 
 class ReportOutput(BaseModel):
@@ -243,6 +246,19 @@ class RouteProfilesOutput(BaseModel):
     infrastructure_preferred: RouteOptionOutput
 
 
+class RankedRouteOutput(BaseModel):
+    route_id: str
+    route: RouteOptionOutput
+    safety_index: float | None
+    evidence_coverage: float
+    crime_coverage: float | None
+    crime_used: bool
+    extra_distance_m: float
+    extra_time_min: float
+    detour_pct: float
+    detour_reason: str | None
+
+
 class RouteResponse(BaseModel):
     """Response payload for POST /api/v1/route."""
 
@@ -254,6 +270,44 @@ class RouteResponse(BaseModel):
     disclaimer: str
     weather: RouteWeatherOutput
     reports_available: bool
+    city_id: str
+    night_walk: bool
+    ranked_routes: list[RankedRouteOutput]
+    crime_status: Literal["off", "unavailable", "limited", "available"]
+    crime_source: str | None = None
+    crime_as_of: date | None = None
+
+
+class CityOutput(BaseModel):
+    id: str
+    name: str
+    center: CoordinateOutput
+    bounds: tuple[float, float, float, float]
+
+
+class CoverageResponse(BaseModel):
+    version: str | None
+    search_available: bool
+    cities: list[CityOutput]
+
+
+class PlaceSearchInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    city_id: str = Field(min_length=1, max_length=40)
+    query: str = Field(min_length=2, max_length=200)
+
+
+class PlaceMatchOutput(CoordinateOutput):
+    model_config = ConfigDict(from_attributes=True)
+
+    place_id: str
+    name: str
+    address: str | None
+
+
+class PlaceSearchResponse(BaseModel):
+    places: list[PlaceMatchOutput]
 
 
 class NearbyFacilityOutput(BaseModel):

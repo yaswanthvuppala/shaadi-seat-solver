@@ -1,0 +1,21 @@
+[
+  {"id":"ahmedabad","name":"Ahmedabad","center":[23.0225,72.5714],"bounds":[72.4,22.88,72.74,23.23],"smoke_places":["Manek Chowk","Sidi Saiyyed Mosque","Sabarmati Riverfront"]},
+  {"id":"bengaluru","name":"Bengaluru","center":[12.9716,77.5946],"bounds":[77.37,12.76,77.84,13.22],"smoke_places":["Cubbon Park","Vidhana Soudha","Bangalore Palace"]},
+  {"id":"chennai","name":"Chennai","center":[13.0827,80.2707],"bounds":[80.01,12.81,80.35,13.25],"smoke_places":["Chennai Central Railway Station","Government Museum Chennai","Egmore Railway Station"]},
+  {"id":"coimbatore","name":"Coimbatore","center":[11.0168,76.9558],"bounds":[76.82,10.88,77.13,11.18],"smoke_places":["Coimbatore Junction","Gandhipuram Bus Stand","VOC Park"]},
+  {"id":"delhi","name":"Delhi","center":[28.6139,77.209],"bounds":[76.84,28.39,77.35,28.88],"smoke_places":["India Gate","National Museum Delhi","Jantar Mantar"]},
+  {"id":"ghaziabad","name":"Ghaziabad","center":[28.6692,77.4538],"bounds":[77.27,28.56,77.57,28.81],"smoke_places":["Ghaziabad Junction Railway Station","Ghanta Ghar Ghaziabad","Shaheed Sthal Metro Station"]},
+  {"id":"hyderabad","name":"Hyderabad","center":[17.4065,78.4772],"bounds":[78.2,17.23,78.68,17.67],"smoke_places":["Charminar","Salar Jung Museum","Afzal Gunj Bus Station"]},
+  {"id":"indore","name":"Indore","center":[22.7196,75.8577],"bounds":[75.7,22.56,76,22.92],"smoke_places":["Rajwada Palace","Sarafa Bazaar","Indore Junction"]},
+  {"id":"jaipur","name":"Jaipur","center":[26.9124,75.7873],"bounds":[75.64,26.73,76,27.1],"smoke_places":["Hawa Mahal","City Palace Jaipur","Albert Hall Museum"]},
+  {"id":"kanpur","name":"Kanpur","center":[26.4499,80.3319],"bounds":[80.15,26.3,80.53,26.6],"smoke_places":["Kanpur Central Railway Station","Phool Bagh","Green Park Stadium"]},
+  {"id":"kochi","name":"Kochi","center":[9.9816,76.2999],"bounds":[76.19,9.82,76.47,10.13],"smoke_places":["Ernakulam Junction","Durbar Hall Ground","Marine Drive Kochi"]},
+  {"id":"kolkata","name":"Kolkata","center":[22.5726,88.3639],"bounds":[88.23,22.43,88.55,22.74],"smoke_places":["Indian Museum Kolkata","Park Street Metro Station","Victoria Memorial"]},
+  {"id":"kozhikode","name":"Kozhikode","center":[11.2588,75.7804],"bounds":[75.7,11.16,75.95,11.43],"smoke_places":["Kozhikode Railway Station","Mananchira Square","Kozhikode Beach"]},
+  {"id":"lucknow","name":"Lucknow","center":[26.8467,80.9462],"bounds":[80.81,26.7,81.14,27.01],"smoke_places":["Lucknow Charbagh Railway Station","Aminabad Market","Hazratganj Metro Station"]},
+  {"id":"mumbai","name":"Mumbai","center":[19.076,72.8777],"bounds":[72.76,18.88,73.01,19.31],"smoke_places":["Gateway of India","Chhatrapati Shivaji Maharaj Vastu Sangrahalaya","Chhatrapati Shivaji Maharaj Terminus"]},
+  {"id":"nagpur","name":"Nagpur","center":[21.1458,79.0882],"bounds":[78.93,20.99,79.26,21.31],"smoke_places":["Nagpur Railway Station","Zero Mile Stone","Maharaj Bagh Zoo"]},
+  {"id":"patna","name":"Patna","center":[25.5941,85.1376],"bounds":[85,25.51,85.33,25.68],"smoke_places":["Patna Junction","Patna Museum","Gandhi Maidan"]},
+  {"id":"pune","name":"Pune","center":[18.5204,73.8567],"bounds":[73.65,18.36,74.02,18.75],"smoke_places":["Shaniwar Wada","Dagdusheth Ganpati Temple","Pune Railway Station"]},
+  {"id":"surat","name":"Surat","center":[21.1702,72.8311],"bounds":[72.68,21.02,73.02,21.35],"smoke_places":["Surat Railway Station","Surat Castle","Dutch Garden Surat"]}
+]

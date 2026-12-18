@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "WarmRoute — Madhapur Pedestrian Navigation",
+  title: "WarmRoute — Pedestrian Navigation",
   description:
-    "Multi-factor, safety-aware pedestrian navigation recommendations for Madhapur, Hyderabad.",
+    "Safety-aware pedestrian navigation recommendations for supported Indian cities.",
 };
 
 export default function RootLayout({

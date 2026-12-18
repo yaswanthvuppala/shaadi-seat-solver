@@ -20,6 +20,8 @@ from pydantic import BaseModel
 
 from backend.app.api.routes import router as v1_router
 from backend.app.graph import DEFAULT_DATA_DIR, PedestrianGraph, load_graph
+from backend.app.metros import CityCatalog, CityCatalogProvider
+from backend.app.places import PlaceSearch
 from backend.app.reports import (
     DEFAULT_REPORT_INFLUENCE_RADIUS_M,
     MAX_SEARCH_RADIUS_M,
@@ -69,6 +71,7 @@ def create_app(
     graph: PedestrianGraph | None = None,
     weather_service: WeatherService | None = None,
     reports_service: ReportsService | None = None,
+    place_search: PlaceSearch | None = None,
 ) -> FastAPI:
     """Create an app with injectable services for offline and isolated runs."""
     @asynccontextmanager
@@ -121,12 +124,30 @@ def create_app(
                 )
                 reports = ReportsService(active_graph, repository)
 
-            application.state.routing_environment = RoutingEnvironment(active_graph, weather, reports, radius)
+            metro_source = os.getenv("METRO_DATA_SOURCE", "").strip()
+            location = place_search
+            aws_region = os.getenv("AWS_REGION", "").strip() or "ap-south-1"
+            aws_config = Config(connect_timeout=2, read_timeout=4, retries={"total_max_attempts": 2})
+            s3 = None
+            if metro_source.startswith("s3://"):
+                s3 = boto3.client("s3", region_name=aws_region, config=aws_config)
+                resources.callback(s3.close)
+            if location is None and os.getenv("AWS_PLACES_ENABLED", "").strip().lower() == "true":
+                places_client = boto3.client("geo-places", region_name=aws_region, config=aws_config)
+                resources.callback(places_client.close)
+                location = PlaceSearch(places_client)
+
+            cities = CityCatalog(
+                active_graph, metro_source, s3, cache_size=int(os.getenv("METRO_GRAPH_CACHE_SIZE", "2"))
+            )
+            application.state.cities = CityCatalogProvider(cities)
+            application.state.place_search = location
+            application.state.routing_environment = RoutingEnvironment(cities.pilot.report_index, weather, reports, radius)
             yield
 
     application = FastAPI(
         title="WarmRoute API",
-        description="Multi-factor, safety-aware pedestrian navigation recommendations for Madhapur, Hyderabad.",
+        description="Safety-aware pedestrian navigation recommendations for supported Indian cities.",
         version="0.3.0",
         lifespan=lifespan,
     )
