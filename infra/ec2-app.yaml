@@ -1,0 +1,209 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Shaadi Seating Solver single hardened EC2 host (Amazon Linux 2023 ARM64,
+  IMDSv2 required, encrypted gp3 EBS, zero inbound SSH / SSM Session Manager,
+  least-privilege instance profile) serving Go API and React SPA on port 80.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: "aws-cloudformation@3"
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC ID where the EC2 instance and security group are deployed.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet ID with route to an Internet Gateway.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues:
+      - t4g.micro
+      - t4g.small
+      - t4g.medium
+    Description: Graviton ARM64 instance type (standard CPU credit mode prevents surplus billing).
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: Latest Amazon Linux 2023 ARM64 AMI resolved automatically via SSM Parameter Store.
+  PlansTableName:
+    Type: String
+    Description: Output PlansTableName from the shaadi-seating-solver backend stack.
+  JobsTableName:
+    Type: String
+    Description: Output JobsTableName from the shaadi-seating-solver backend stack.
+  PlansBucketName:
+    Type: String
+    Description: Output PlansBucketName from the shaadi-seating-solver backend stack.
+  AppLeastPrivilegePolicyArn:
+    Type: String
+    Description: Output AppLeastPrivilegePolicyArn from the shaadi-seating-solver backend stack.
+  BedrockModelId:
+    Type: String
+    Default: apac.amazon.nova-micro-v1:0
+    Description: Verified active Bedrock inference profile ID in this region.
+  ReleaseObjectKey:
+    Type: String
+    Default: releases/shaadi-app.tar.gz
+    Description: S3 object key inside PlansBucketName containing shaadi-server and web/dist.
+
+Resources:
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Exposes only HTTP port 80 for the web app and API; SSH port 22 is intentionally closed in favor of SSM Session Manager.
+        must: Do not open port 22 to 0.0.0.0/0.
+    Properties:
+      GroupDescription: Shaadi Seating Solver public HTTP ingress (no SSH)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: Public HTTP access to Shaadi Seating Solver
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-sg"
+        - Key: Application
+          Value: shaadi-seating-solver
+
+  AppInstanceRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Provides IMDSv2 temporary credentials for DynamoDB, S3, Bedrock, SSM Session Manager, and read-only release bundle download.
+        must: Attach least-privilege AppLeastPrivilegePolicyArn rather than wildcard administrator policies.
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-ec2-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref AppLeastPrivilegePolicyArn
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadReleaseBundleOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: GetReleaseTarball
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${PlansBucketName}/releases/*"
+      Tags:
+        - Key: Application
+          Value: shaadi-seating-solver
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Binds AppInstanceRole to the EC2 instance without embedding static access keys.
+    Properties:
+      InstanceProfileName: !Sub "${AWS::StackName}-profile"
+      Roles:
+        - !Ref AppInstanceRole
+
+  AppInstance:
+    Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Hosts the single Go net/http binary serving both the React SPA (web/dist) and /api/* backed by DynamoDB, S3, and Bedrock.
+        must: Enforce IMDSv2 (HttpTokens required), standard CPU credits, and encrypted gp3 root volume.
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      CreditSpecification:
+        CPUCredits: standard
+      IamInstanceProfile: !Ref AppInstanceProfile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: 0
+          GroupSet:
+            - !Ref AppSecurityGroup
+          SubnetId: !Ref SubnetId
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 16
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-host"
+        - Key: Application
+          Value: shaadi-seating-solver
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/shaadi-bootstrap.log) 2>&1
+
+          id -u shaadi >/dev/null 2>&1 || useradd --system --home /opt/shaadi --shell /sbin/nologin shaadi
+          mkdir -p /opt/shaadi
+          aws s3 cp "s3://${PlansBucketName}/${ReleaseObjectKey}" /tmp/shaadi-app.tar.gz --region "${AWS::Region}"
+          tar -xzf /tmp/shaadi-app.tar.gz -C /opt/shaadi
+          rm -f /tmp/shaadi-app.tar.gz
+          chmod 0755 /opt/shaadi/shaadi-server
+          chown -R shaadi:shaadi /opt/shaadi
+
+          cat >/etc/systemd/system/shaadi.service <<'EOF'
+          [Unit]
+          Description=Shaadi Seating Solver (Go net/http + React SPA)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          User=shaadi
+          Group=shaadi
+          WorkingDirectory=/opt/shaadi
+          Environment=PORT=80
+          Environment=WEB_DIST_DIR=/opt/shaadi/web/dist
+          Environment=STORE_MODE=aws
+          Environment=NOTES_PROVIDER=bedrock
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=DDB_PLANS_TABLE=${PlansTableName}
+          Environment=DDB_JOBS_TABLE=${JobsTableName}
+          Environment=S3_PLANS_BUCKET=${PlansBucketName}
+          Environment=BEDROCK_MODEL_ID=${BedrockModelId}
+          ExecStart=/opt/shaadi/shaadi-server
+          Restart=always
+          RestartSec=3
+          AmbientCapabilities=CAP_NET_BIND_SERVICE
+          CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+          NoNewPrivileges=true
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+
+          systemctl daemon-reload
+          systemctl enable --now shaadi.service
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID (connect via AWS SSM Session Manager — no SSH)
+    Value: !Ref AppInstance
+  PublicIP:
+    Description: Public IPv4 address
+    Value: !GetAtt AppInstance.PublicIp
+  AppURL:
+    Description: Live application URL
+    Value: !Sub "http://${AppInstance.PublicIp}"
+  HealthCheckURL:
+    Description: Health endpoint confirming storeMode=aws and notesProvider=bedrock
+    Value: !Sub "http://${AppInstance.PublicIp}/api/health"

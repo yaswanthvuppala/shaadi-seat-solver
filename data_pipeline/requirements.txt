@@ -1,4 +1,0 @@
-osmnx[pbf]>=2.2,<3.0
-networkx>=3.3,<4.0
-shapely>=2.0,<3.0
-geopandas>=1.0,<2.0
